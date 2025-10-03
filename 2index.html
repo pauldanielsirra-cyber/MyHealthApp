@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MyHealth App</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr/dist/flatpickr.min.css">
+  <style>
+    body {
+      margin: 0;
+      font-family: Arial, sans-serif;
+      background: linear-gradient(135deg, #a8edea, #fed6e3);
+      color: #333;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    header {
+      width: 100%;
+      background: #4CAF50;
+      color: white;
+      text-align: center;
+      padding: 15px;
+      font-size: 20px;
+      font-weight: bold;
+    }
+    .container {
+      width: 95%;
+      max-width: 550px;
+      margin-top: 10px;
+    }
+    .card {
+      background: rgba(255,255,255,0.9);
+      border-radius: 14px;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.15);
+      padding: 20px;
+      margin-bottom: 15px;
+      text-align: center;
+    }
+    .speed {
+      font-size: 28px;
+      color: #4CAF50;
+    }
+    .steps {
+      font-size: 26px;
+      color: #FF5722;
+    }
+    #map {
+      height: 250px;
+      border-radius: 12px;
+    }
+    #calendar {
+      margin: 10px auto;
+      padding: 8px;
+      font-size: 16px;
+      border-radius: 8px;
+      border: 1px solid #ccc;
+      width: 100%;
+      text-align: center;
+    }
+    canvas {
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+  <header>🚶 MyHealth Tracker</header>
+
+  <div class="container">
+    <div class="card">
+      <h2>Speed</h2>
+      <p class="speed" id="speed">0 km/h</p>
+    </div>
+
+    <div class="card">
+      <h2>Steps Today</h2>
+      <p class="steps" id="steps">0</p>
+    </div>
+
+    <div class="card">
+      <h2>My Route</h2>
+      <div id="map"></div>
+    </div>
+
+    <div class="card">
+      <h2>📅 Select Day</h2>
+      <input type="text" id="calendar" placeholder="Pick a date">
+    </div>
+
+    <div class="card">
+      <h2>📊 Day-wise Progress</h2>
+      <canvas id="healthChart"></canvas>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/flatpickr"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <script>
+    // DOM elements
+    const speedElement = document.getElementById("speed");
+    const stepsElement = document.getElementById("steps");
+
+    // Map Setup
+    let map = L.map("map").setView([0, 0], 13);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: "© OpenStreetMap"
+    }).addTo(map);
+
+    let route = [];
+    let polyline = L.polyline(route, { color: "blue" }).addTo(map);
+
+    // --- Steps from GPS Distance ---
+    let steps = 0;
+    let lastLatLng = null;
+    const STRIDE_LENGTH = 0.78; // avg human stride in meters
+
+    function getDistance(lat1, lon1, lat2, lon2) {
+      const R = 6371e3; // Earth radius in meters
+      const toRad = (deg) => (deg * Math.PI) / 180;
+      let φ1 = toRad(lat1);
+      let φ2 = toRad(lat2);
+      let Δφ = toRad(lat2 - lat1);
+      let Δλ = toRad(lon2 - lon1);
+
+      let a =
+        Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
+        Math.cos(φ1) * Math.cos(φ2) *
+        Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
+
+      let c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      return R * c; // distance in meters
+    }
+
+    // GPS Tracking
+    if (navigator.geolocation) {
+      navigator.geolocation.watchPosition(
+        (pos) => {
+          let lat = pos.coords.latitude;
+          let lon = pos.coords.longitude;
+          let spd = pos.coords.speed;
+
+          // Speed
+          let kmph = spd ? (spd * 3.6).toFixed(2) : 0;
+          speedElement.textContent = kmph + " km/h";
+
+          // Steps based on distance moved
+          if (lastLatLng) {
+            let d = getDistance(lastLatLng.lat, lastLatLng.lon, lat, lon);
+            let newSteps = Math.floor(d / STRIDE_LENGTH);
+            steps += newSteps;
+            stepsElement.textContent = steps;
+          }
+          lastLatLng = { lat, lon };
+
+          // Map route
+          let newPoint = [lat, lon];
+          route.push(newPoint);
+          polyline.setLatLngs(route);
+          map.setView(newPoint, 15);
+
+          saveDailyData();
+        },
+        (err) => console.error(err),
+        { enableHighAccuracy: true }
+      );
+    }
+
+    // --- Store daily data in LocalStorage ---
+    let healthData = JSON.parse(localStorage.getItem("healthData")) || {};
+
+    function saveDailyData() {
+      let today = new Date().toISOString().split("T")[0];
+      let avgSpeed = parseFloat(speedElement.textContent) || 0;
+      let distance = route.length * 0.05; // rough estimate (adjustable)
+      healthData[today] = {
+        steps: steps,
+        avgSpeed: avgSpeed,
+        distance: distance.toFixed(2)
+      };
+      localStorage.setItem("healthData", JSON.stringify(healthData));
+    }
+
+    // --- Calendar for past days ---
+    flatpickr("#calendar", {
+      dateFormat: "Y-m-d",
+      onChange: function(selectedDates, dateStr) {
+        showDayData(dateStr);
+      }
+    });
+
+    // --- Chart.js for Day-wise stats ---
+    let ctx = document.getElementById("healthChart").getContext("2d");
+    let healthChart = new Chart(ctx, {
+      type: "bar",
+      data: {
+        labels: ["Speed (km/h)", "Steps", "Distance (km)"],
+        datasets: [{
+          label: "Daily Stats",
+          data: [0, 0, 0],
+          backgroundColor: ["#4CAF50", "#FF5722", "#2196F3"]
+        }]
+      },
+      options: {
+        responsive: true,
+        scales: {
+          y: { beginAtZero: true }
+        }
+      }
+    });
+
+    // Show data on chart for selected day
+    function showDayData(day) {
+      let data = healthData[day];
+      if (data) {
+        healthChart.data.datasets[0].data = [
+          data.avgSpeed,
+          data.steps,
+          data.distance
+        ];
+        healthChart.update();
+      } else {
+        healthChart.data.datasets[0].data = [0, 0, 0];
+        healthChart.update();
+      }
+    }
+  </script>
+</body>
+</html>
